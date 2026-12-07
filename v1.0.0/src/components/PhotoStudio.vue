@@ -558,7 +558,7 @@ import {
 import { PhotoSpec, BgColorOption, TrayItem } from '../types';
 import { PRESET_PHOTO_SPECS, PRESET_BG_COLORS, createCustomSpec, createCustomBgColor, mmToPx } from '../core/specs';
 import { RealtimeSegmenter } from '../core/realtimeSegmenter';
-import { hdMattingEngine } from '../core/hdMattingEngine';
+import { hdMattingEngine, type MattingEngineType } from '../core/hdMattingEngine';
 import { computeGoldenRatioAlignment } from '../core/faceAlignment';
 
 const props = defineProps<{
@@ -586,7 +586,7 @@ const customColorTextHex = ref('#D9001B');
 const showGuideLines = ref(true);
 const isDragging = ref(false);
 const isMatting = ref(false);
-const selectedEngine = ref<'fast' | 'deep'>('fast');
+const selectedEngine = ref<MattingEngineType>('fast');
 const mattingProgress = ref(0);
 const mattingStage = ref('');
 
@@ -827,6 +827,7 @@ async function loadFile(file: File | Blob) {
   const url = URL.createObjectURL(file);
   const img = new Image();
   img.onload = async () => {
+    URL.revokeObjectURL(url);
     sourceImage.value = img;
     currentMode.value = 'upload';
     // 刚上传时保留原图展示，引导用户点击【第一步：一键提取人物】
@@ -835,6 +836,9 @@ async function loadFile(file: File | Blob) {
     resetTransform();
     await nextTick();
     redrawEditor();
+  };
+  img.onerror = () => {
+    URL.revokeObjectURL(url);
   };
   img.src = url;
 }
@@ -890,9 +894,15 @@ async function performMatting(force: boolean = false, switchToTransparent: boole
     // 预载入抠图结果为 Image，确保在 Canvas 绘制时不闪烁、零延迟
     const imgUrl = URL.createObjectURL(blob);
     const newCutoutImg = new Image();
-    await new Promise((resolve, reject) => {
-      newCutoutImg.onload = resolve;
-      newCutoutImg.onerror = reject;
+    await new Promise<void>((resolve, reject) => {
+      newCutoutImg.onload = () => {
+        URL.revokeObjectURL(imgUrl);
+        resolve();
+      };
+      newCutoutImg.onerror = (err) => {
+        URL.revokeObjectURL(imgUrl);
+        reject(err);
+      };
       newCutoutImg.src = imgUrl;
     });
 
@@ -1224,8 +1234,12 @@ async function redrawEditor() {
     const url = URL.createObjectURL(cutoutBlob.value);
     const img = new Image();
     img.onload = () => {
+      URL.revokeObjectURL(url);
       currentCutoutImg = img;
       renderImageLayer(ctx, img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
     };
     img.src = url;
   } else {

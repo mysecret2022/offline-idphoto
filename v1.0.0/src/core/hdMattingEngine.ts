@@ -1,4 +1,4 @@
-import * as ort from 'onnxruntime-web';
+import * as ort from 'onnxruntime-web/wasm';
 import { SelfieSegmentation } from '@mediapipe/selfie_segmentation';
 
 export interface MattingProgressCallback {
@@ -31,6 +31,7 @@ export class HdMattingEngine {
     const isIsolated = typeof window !== 'undefined' && (window as any).crossOriginIsolated;
     ort.env.wasm.numThreads = isIsolated ? Math.min(navigator.hardwareConcurrency || 4, 4) : 1;
     ort.env.wasm.simd = true;
+    ort.env.wasm.proxy = true;
   }
 
   /**
@@ -60,8 +61,11 @@ export class HdMattingEngine {
       
       this.session = await ort.InferenceSession.create(new Uint8Array(this.modelBufferCache), {
         executionProviders: ['wasm'],
-        graphOptimizationLevel: 'basic'
+        graphOptimizationLevel: 'all'
       });
+
+      // 会话创建完成后立即释放原始权重字节缓存，避免移动端持续占用 ~26MB 内存
+      this.modelBufferCache = null;
       
       this.backendUsed = 'wasm';
       console.log('[HdMattingEngine] 抠图推理会话初始化就绪! 启用后端:', this.backendUsed);
@@ -123,13 +127,10 @@ export class HdMattingEngine {
       refSize = (!isMobileDevice() && hasWebGPU()) ? 512 : 384;
     }
 
-    // 确保 ONNX 模型已完全就绪 (若后台正在预取，严格等待其加载完成，杜绝竞态掉入备用引擎)
+    // 确保 ONNX 模型已完全就绪 (若加载失败则自动降级至下方 MediaPipe 备用引擎)
     if (!this.session) {
       onProgress?.('正在载入离线 AI 人像模型...', 20);
-      const ok = await this.initOnnxModel('/models/modnet.onnx');
-      if (!ok || !this.session) {
-        throw new Error('离线人像模型加载失败，请刷新页面重试');
-      }
+      await this.initOnnxModel('/models/modnet.onnx');
     }
 
     if (this.session) {
@@ -268,39 +269,45 @@ export class HdMattingEngine {
 
     const inputTensor = new ort.Tensor('float32', float32Data, [1, 3, rh, rw]);
     const inputName = this.session!.inputNames[0];
+    let outputTensor: ort.Tensor | null = null;
 
-    onProgress?.('发丝级 AI 神经网络推理中...', 60);
-    const results = await this.session!.run({ [inputName]: inputTensor });
-    const outputName = this.session!.outputNames[0];
-    const outputTensor = results[outputName];
+    try {
+      onProgress?.('发丝级 AI 神经网络推理中...', 60);
+      const results = await this.session!.run({ [inputName]: inputTensor });
+      const outputName = this.session!.outputNames[0];
+      outputTensor = results[outputName];
 
-    // 将输出张量转为单通道灰度 Alpha Canvas
-    const outputData = outputTensor.data as Float32Array;
-    const maskCanvas = document.createElement('canvas');
-    maskCanvas.width = rw;
-    maskCanvas.height = rh;
-    const maskCtx = maskCanvas.getContext('2d');
-    if (!maskCtx) throw new Error('无法创建 Mask Canvas');
+      // 将输出张量转为单通道灰度 Alpha Canvas
+      const outputData = outputTensor.data as Float32Array;
+      const maskCanvas = document.createElement('canvas');
+      maskCanvas.width = rw;
+      maskCanvas.height = rh;
+      const maskCtx = maskCanvas.getContext('2d');
+      if (!maskCtx) throw new Error('无法创建 Mask Canvas');
 
-    const maskImgData = maskCtx.createImageData(rw, rh);
-    for (let i = 0; i < channelSize; i++) {
-      let val = outputData[i];
-      if (val < 0) val = 0;
-      if (val > 1) val = 1;
-      const alpha = Math.round(val * 255);
+      const maskImgData = maskCtx.createImageData(rw, rh);
+      for (let i = 0; i < channelSize; i++) {
+        let val = outputData[i];
+        if (val < 0) val = 0;
+        if (val > 1) val = 1;
+        const alpha = Math.round(val * 255);
 
-      maskImgData.data[i * 4] = 255;
-      maskImgData.data[i * 4 + 1] = 255;
-      maskImgData.data[i * 4 + 2] = 255;
-      maskImgData.data[i * 4 + 3] = alpha;
+        maskImgData.data[i * 4] = 255;
+        maskImgData.data[i * 4 + 1] = 255;
+        maskImgData.data[i * 4 + 2] = 255;
+        maskImgData.data[i * 4 + 3] = alpha;
+      }
+      maskCtx.putImageData(maskImgData, 0, 0);
+
+      return maskCanvas;
+    } finally {
+      inputTensor.dispose();
+      outputTensor?.dispose();
     }
-    maskCtx.putImageData(maskImgData, 0, 0);
-
-    return maskCanvas;
   }
 
   /**
-   * 将 Alpha 蒙版应用到原图，生成纯透明人物图层
+   * 将 Alpha 蒙版应用到原图，生成纯透明人物图层，并对半透明边缘进行轻量去色溢处理
    */
   private compositeCutout(
     sourceImage: HTMLCanvasElement | HTMLImageElement | ImageBitmap,
@@ -311,14 +318,65 @@ export class HdMattingEngine {
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) throw new Error('无法创建复合图层');
 
     ctx.drawImage(sourceImage, 0, 0, width, height);
     ctx.globalCompositeOperation = 'destination-in';
     ctx.drawImage(maskCanvas, 0, 0, width, height);
+    ctx.globalCompositeOperation = 'source-over';
+
+    this.decontaminateEdges(ctx, width, height);
 
     return canvas;
+  }
+
+  /**
+   * 轻量前景颜色扩散去色溢：消除半透明发丝边缘残余的原背景颜色，避免换底后出现黑边或白边
+   */
+  private decontaminateEdges(ctx: CanvasRenderingContext2D, width: number, height: number): void {
+    const imgData = ctx.getImageData(0, 0, width, height);
+    const data = imgData.data;
+
+    for (let y = 0; y < height; y++) {
+      const yStart = Math.max(0, y - 2);
+      const yEnd = Math.min(height - 1, y + 2);
+      for (let x = 0; x < width; x++) {
+        const idx = (y * width + x) * 4;
+        const alpha = data[idx + 3];
+        if (alpha < 12 || alpha > 244) continue;
+
+        let sumR = 0;
+        let sumG = 0;
+        let sumB = 0;
+        let count = 0;
+
+        const xStart = Math.max(0, x - 2);
+        const xEnd = Math.min(width - 1, x + 2);
+        for (let ny = yStart; ny <= yEnd; ny++) {
+          const rowOffset = ny * width;
+          for (let nx = xStart; nx <= xEnd; nx++) {
+            const nIdx = (rowOffset + nx) * 4;
+            if (data[nIdx + 3] >= 245) {
+              sumR += data[nIdx];
+              sumG += data[nIdx + 1];
+              sumB += data[nIdx + 2];
+              count++;
+            }
+          }
+        }
+
+        if (count > 0) {
+          const blend = 1 - alpha / 255;
+          const keep = 1 - blend;
+          data[idx] = Math.round(data[idx] * keep + (sumR / count) * blend);
+          data[idx + 1] = Math.round(data[idx + 1] * keep + (sumG / count) * blend);
+          data[idx + 2] = Math.round(data[idx + 2] * keep + (sumB / count) * blend);
+        }
+      }
+    }
+
+    ctx.putImageData(imgData, 0, 0);
   }
 
   /**

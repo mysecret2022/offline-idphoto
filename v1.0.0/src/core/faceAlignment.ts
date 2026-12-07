@@ -38,18 +38,27 @@ export async function computeGoldenRatioAlignment(
     success: false
   };
 
+  let createdBitmap: ImageBitmap | null = null;
   try {
     // 1. 获取抠图人像的绘制源
     let cutoutDrawable: CanvasImageSource;
     if (cutoutCanvasOrBlob instanceof Blob) {
       try {
-        cutoutDrawable = await createImageBitmap(cutoutCanvasOrBlob);
+        createdBitmap = await createImageBitmap(cutoutCanvasOrBlob);
+        cutoutDrawable = createdBitmap;
       } catch {
+        const objUrl = URL.createObjectURL(cutoutCanvasOrBlob);
         cutoutDrawable = await new Promise<HTMLImageElement>((resolve, reject) => {
           const img = new Image();
-          img.onload = () => resolve(img);
-          img.onerror = reject;
-          img.src = URL.createObjectURL(cutoutCanvasOrBlob);
+          img.onload = () => {
+            URL.revokeObjectURL(objUrl);
+            resolve(img);
+          };
+          img.onerror = (err) => {
+            URL.revokeObjectURL(objUrl);
+            reject(err);
+          };
+          img.src = objUrl;
         });
       }
     } else {
@@ -236,5 +245,7 @@ export async function computeGoldenRatioAlignment(
   } catch (e) {
     console.warn('[FaceAlignment] 自动对齐计算异常，采用兜底对齐:', e);
     return fallbackResult;
+  } finally {
+    createdBitmap?.close();
   }
 }

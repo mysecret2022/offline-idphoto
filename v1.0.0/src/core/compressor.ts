@@ -58,21 +58,20 @@ export async function compressCanvasToTargetKb(
 
   let low = minQuality;
   let high = maxQuality;
-  let bestBlob: Blob | null = null;
+  let bestRawBlob: Blob | null = null;
   let bestQuality = maxQuality;
-  let bestSizeKb = Infinity;
   let iterations = 0;
+  // 预留 20 字节安全余量用于注入 JFIF APP0 DPI 头
+  const targetBytes = Math.max(1024, targetKb * 1024 - 20);
+  const toleranceBytes = toleranceKb * 1024;
 
-  // 1. 初次尝试以最高质量导出并注入 DPI
+  // 1. 初次尝试以最高质量导出
   const initialBlob = await canvasToBlob(currentCanvas, 'image/jpeg', high);
-  const initialDpiBlob = await injectDpiToJpegBlob(initialBlob, dpi);
-  const initialSizeKb = initialDpiBlob.size / 1024;
-
-  // 若初始即小于等于目标，直接返回最高画质
-  if (initialSizeKb <= targetKb) {
+  if (initialBlob.size <= targetBytes) {
+    const finalDpiBlob = await injectDpiToJpegBlob(initialBlob, dpi);
     return {
-      blob: initialDpiBlob,
-      sizeKb: Math.round(initialSizeKb * 10) / 10,
+      blob: finalDpiBlob,
+      sizeKb: Math.round((finalDpiBlob.size / 1024) * 10) / 10,
       quality: high,
       iterations: 1,
       width,
@@ -80,35 +79,27 @@ export async function compressCanvasToTargetKb(
     };
   }
 
-  // 2. 二分逼近搜索最优质量参数
+  // 2. 二分逼近搜索最优质量参数（迭代过程中不重复注入 DPI 头，收敛后统一注入）
   for (let i = 0; i < maxIterations; i++) {
     iterations++;
     const midQuality = (low + high) / 2;
     const blob = await canvasToBlob(currentCanvas, 'image/jpeg', midQuality);
-    const dpiBlob = await injectDpiToJpegBlob(blob, dpi);
-    const sizeKb = dpiBlob.size / 1024;
 
-    // 记录小于目标且最接近目标的候选
-    if (sizeKb <= targetKb) {
-      bestBlob = dpiBlob;
+    if (blob.size <= targetBytes) {
+      bestRawBlob = blob;
       bestQuality = midQuality;
-      bestSizeKb = sizeKb;
 
-      // 若已在容差范围内，提前收敛退出
-      if (targetKb - sizeKb <= toleranceKb) {
+      if (targetBytes - blob.size <= toleranceBytes) {
         break;
       }
-      // 尝试往更高画质探索
       low = midQuality;
     } else {
-      // 依然超标，降低质量
       high = midQuality;
     }
   }
 
-  // 3. 若二分结束后仍未找到 <= targetKb 的 blob（即 minQuality 依然超限）
-  if (!bestBlob && autoScaleIfExceeded) {
-    // 启动智能微缩放降采样重试（例如缩放 90%、80%）
+  // 3. 若二分结束后仍未找到 <= targetBytes 的 blob（即 minQuality 依然超限）
+  if (!bestRawBlob && autoScaleIfExceeded) {
     let scale = 0.9;
     for (let attempt = 0; attempt < 3; attempt++) {
       const scaledCanvas = document.createElement('canvas');
@@ -119,14 +110,13 @@ export async function compressCanvasToTargetKb(
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(sourceCanvas, 0, 0, scaledCanvas.width, scaledCanvas.height);
-        
+
         const blob = await canvasToBlob(scaledCanvas, 'image/jpeg', 0.5);
-        const dpiBlob = await injectDpiToJpegBlob(blob, dpi);
-        const sizeKb = dpiBlob.size / 1024;
-        if (sizeKb <= targetKb) {
+        if (blob.size <= targetBytes) {
+          const finalDpiBlob = await injectDpiToJpegBlob(blob, dpi);
           return {
-            blob: dpiBlob,
-            sizeKb: Math.round(sizeKb * 10) / 10,
+            blob: finalDpiBlob,
+            sizeKb: Math.round((finalDpiBlob.size / 1024) * 10) / 10,
             quality: 0.5,
             iterations: iterations + attempt + 1,
             width: scaledCanvas.width,
@@ -138,17 +128,17 @@ export async function compressCanvasToTargetKb(
     }
   }
 
-  // 兜底返回最接近的或最低质量 blob
-  if (!bestBlob) {
-    const fallbackBlob = await canvasToBlob(currentCanvas, 'image/jpeg', minQuality);
-    bestBlob = await injectDpiToJpegBlob(fallbackBlob, dpi);
-    bestSizeKb = bestBlob.size / 1024;
+  // 兜底返回最接近的或最低质量 blob，并统一注入 DPI 标记
+  if (!bestRawBlob) {
+    bestRawBlob = await canvasToBlob(currentCanvas, 'image/jpeg', minQuality);
     bestQuality = minQuality;
   }
 
+  const finalBlob = await injectDpiToJpegBlob(bestRawBlob, dpi);
+
   return {
-    blob: bestBlob,
-    sizeKb: Math.round(bestSizeKb * 10) / 10,
+    blob: finalBlob,
+    sizeKb: Math.round((finalBlob.size / 1024) * 10) / 10,
     quality: Math.round(bestQuality * 100) / 100,
     iterations,
     width,

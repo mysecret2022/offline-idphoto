@@ -9,9 +9,13 @@ export class RealtimeSegmenter {
   private targetFps = 15;
   private frameInterval = 1000 / 15; // 约 66.6ms 节流
 
-  // 内部离线 256x256 降采样 Canvas
+  // 内部离线 256x256 降采样 Canvas 与可复用离屏复合 Canvas（避免每帧创建与销毁）
   private downsampleCanvas: HTMLCanvasElement;
   private downsampleCtx: CanvasRenderingContext2D | null;
+  private maskWorkCanvas: HTMLCanvasElement;
+  private maskWorkCtx: CanvasRenderingContext2D | null;
+  private compositeCanvas: HTMLCanvasElement;
+  private compositeCtx: CanvasRenderingContext2D | null;
 
   private onResultCallback?: (mask: ImageBitmap | HTMLCanvasElement, rawImage: HTMLVideoElement | HTMLCanvasElement) => void;
 
@@ -20,6 +24,14 @@ export class RealtimeSegmenter {
     this.downsampleCanvas.width = 256;
     this.downsampleCanvas.height = 256;
     this.downsampleCtx = this.downsampleCanvas.getContext('2d', { willReadFrequently: true });
+
+    this.maskWorkCanvas = document.createElement('canvas');
+    this.maskWorkCanvas.width = 256;
+    this.maskWorkCanvas.height = 256;
+    this.maskWorkCtx = this.maskWorkCanvas.getContext('2d', { willReadFrequently: true });
+
+    this.compositeCanvas = document.createElement('canvas');
+    this.compositeCtx = this.compositeCanvas.getContext('2d');
   }
 
   public async init(localAssetsPath: string = '/mediapipe/'): Promise<void> {
@@ -129,14 +141,12 @@ export class RealtimeSegmenter {
     ctx.fillRect(0, 0, w, h);
 
     // 2. 离屏绘制扣出的人像 (将 WebGL 蒙版转换为真正 Alpha 通道并与人物复合)
-    ctx.save();
-    ctx.globalCompositeOperation = 'source-over';
-    
-    const tempCanvas = document.createElement('canvas');
-    tempCanvas.width = w;
-    tempCanvas.height = h;
-    const tCtx = tempCanvas.getContext('2d');
-    if (tCtx) {
+    if (this.maskWorkCtx && this.compositeCtx) {
+      if (this.compositeCanvas.width !== w || this.compositeCanvas.height !== h) {
+        this.compositeCanvas.width = w;
+        this.compositeCanvas.height = h;
+      }
+
       // 严格等比居中裁剪 (Cover) 填充，防止手机摄像头 16:9 视频在证件照比例画布中变形拉伸
       const sW = (rawSource as any).videoWidth || (rawSource as any).naturalWidth || (rawSource as any).width || w;
       const sH = (rawSource as any).videoHeight || (rawSource as any).naturalHeight || (rawSource as any).height || h;
@@ -146,25 +156,37 @@ export class RealtimeSegmenter {
       const sx = (sW - sw) / 2;
       const sy = (sH - sh) / 2;
 
-      // 绘制原始蒙版 (保持与画面像素 1:1 对齐)
-      tCtx.drawImage(mask, sx, sy, sw, sh, 0, 0, w, h);
-      const mData = tCtx.getImageData(0, 0, w, h);
+      // 计算 256x256 蒙版自身的 Cover 裁剪坐标，避免直接用原视频坐标裁剪蒙版导致错位
+      const maskW = (mask as any).width || 256;
+      const maskH = (mask as any).height || 256;
+      const mScale = Math.max(w / maskW, h / maskH);
+      const msw = w / mScale;
+      const msh = h / mScale;
+      const msx = (maskW - msw) / 2;
+      const msy = (maskH - msh) / 2;
+
+      // 在 256x256 轻量画布上将灰度蒙版转为 Alpha 通道（像素数仅为全画布的 1/16~1/30）
+      this.maskWorkCtx.clearRect(0, 0, 256, 256);
+      this.maskWorkCtx.drawImage(mask, msx, msy, msw, msh, 0, 0, 256, 256);
+      const mData = this.maskWorkCtx.getImageData(0, 0, 256, 256);
       const d = mData.data;
       for (let i = 0; i < d.length; i += 4) {
-        // 取灰度作为 Alpha
         d[i + 3] = d[i];
       }
-      tCtx.putImageData(mData, 0, 0);
+      this.maskWorkCtx.putImageData(mData, 0, 0);
 
-      // 使用 source-in 保留人形内部的人物画面 (严格等比裁剪)
-      tCtx.globalCompositeOperation = 'source-in';
-      tCtx.drawImage(rawSource, sx, sy, sw, sh, 0, 0, w, h);
-      
-      // 贴回目标背景之上
-      ctx.drawImage(tempCanvas, 0, 0, w, h);
+      // 复合到目标尺寸离屏画布并使用 source-in 保留人像区域
+      const cCtx = this.compositeCtx;
+      cCtx.globalCompositeOperation = 'source-over';
+      cCtx.clearRect(0, 0, w, h);
+      cCtx.drawImage(this.maskWorkCanvas, 0, 0, 256, 256, 0, 0, w, h);
+      cCtx.globalCompositeOperation = 'source-in';
+      cCtx.drawImage(rawSource, sx, sy, sw, sh, 0, 0, w, h);
+      cCtx.globalCompositeOperation = 'source-over';
+
+      ctx.drawImage(this.compositeCanvas, 0, 0, w, h);
     }
 
-    ctx.restore();
     ctx.restore();
   }
 

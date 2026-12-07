@@ -1,5 +1,9 @@
 node_modules/
 node_modules
+dist/
+v1.0.0/dist/
+package-lock.json
+v1.0.0/package-lock.json
 .DS_Store
 *.log
 __pycache__/
@@ -7,3 +11,6 @@ __pycache__/
 .system_generated/
 v1.0.0/docker/certs/
 docker/certs/
+v1.0.0/certs/
+certs/
+*.pem

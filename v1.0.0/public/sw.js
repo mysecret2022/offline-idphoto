@@ -1,4 +1,4 @@
-const CACHE_NAME = 'offline-idphoto-v1.0.1';
+const CACHE_NAME = 'offline-idphoto-v1.1.0';
 
 const ASSETS_TO_CACHE = [
   '/',
@@ -37,11 +37,17 @@ self.addEventListener('fetch', (event) => {
   // 只缓存 GET 请求
   if (request.method !== 'GET') return;
 
-  // 网络优先或缓存优先逻辑：对于静态资源与 wasm/onnx，优先使用缓存
+  const url = new URL(request.url);
+  const isHeavyImmutableAsset = /\.(onnx|wasm|tflite|binarypb|data)$/i.test(url.pathname);
+
+  // 对不可变的重型模型与 Wasm 资产采用 Cache-First，避免命中缓存后仍后台重复下载数十 MB 流量
   event.respondWith(
     caches.match(request).then((cachedResponse) => {
       if (cachedResponse) {
-        // 异步更新缓存 (Stale-While-Revalidate)
+        if (isHeavyImmutableAsset) {
+          return cachedResponse;
+        }
+        // 普通静态资源采用 Stale-While-Revalidate 异步更新缓存
         fetch(request).then((networkResponse) => {
           if (networkResponse && networkResponse.status === 200) {
             caches.open(CACHE_NAME).then((cache) => {

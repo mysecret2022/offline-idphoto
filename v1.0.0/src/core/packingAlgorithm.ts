@@ -50,6 +50,10 @@ export class PrintPackingEngine {
       return [];
     }
 
+    // 按高度降序排列，提升多规格混排货架算法的空间利用率
+    instances.sort((a, b) => b.h - a.h);
+    const rowGapPx = showFootnote ? Math.max(gapPx, 36) : gapPx;
+
     // 2. 货架流式二维装箱排版 (Shelf Packing with Multi-page Pagination)
     const pages: PackedPage[] = [];
     let currentInstanceIdx = 0;
@@ -83,7 +87,7 @@ export class PrintPackingEngine {
         if (currentX + instW > paperW - marginPx) {
           // 换行
           currentX = marginPx;
-          currentY += currentRowHeight + gapPx;
+          currentY += currentRowHeight + rowGapPx;
           currentRowHeight = 0;
         }
 
@@ -301,13 +305,13 @@ export class PrintPackingEngine {
   ) {
     ctx.save();
     ctx.fillStyle = '#9CA3AF';
-    ctx.font = '10px sans-serif';
+    ctx.font = '24px sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
 
     const text = `${item.memberName || '成员'} · ${item.spec.name}`;
-    // 居中绘制在照片下方裁切线外
-    ctx.fillText(text, x + w / 2, y + h + 6);
+    // 居中绘制在照片下方裁切线外 (300 DPI 下约 2mm 高度，清晰可读)
+    ctx.fillText(text, x + w / 2, y + h + 8);
     ctx.restore();
   }
 
