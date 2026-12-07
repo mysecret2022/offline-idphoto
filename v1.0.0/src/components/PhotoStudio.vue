@@ -818,9 +818,20 @@ function handleWindowPaste(e: ClipboardEvent) {
   }
 }
 
-// 加载图片文件并自动初始化
+// 加载图片文件并自动初始化（对超大图自动限制工作尺寸长边 ≤ 1600px，兼顾画质与移动端流畅度）
+async function finishLoad(loadedImg: HTMLImageElement, blobToUse: Blob) {
+  originalBlob.value = blobToUse;
+  sourceImage.value = loadedImg;
+  currentMode.value = 'upload';
+  // 刚上传时保留原图展示，引导用户点击【第一步：一键提取人物】
+  const origBg = PRESET_BG_COLORS.find(b => b.id === 'bg_original') || PRESET_BG_COLORS[PRESET_BG_COLORS.length - 1];
+  selectedBg.value = origBg;
+  resetTransform();
+  await nextTick();
+  redrawEditor();
+}
+
 async function loadFile(file: File | Blob) {
-  originalBlob.value = file;
   cutoutBlob.value = null; // 重置抠图缓存
   currentCutoutImg = null;
 
@@ -828,14 +839,41 @@ async function loadFile(file: File | Blob) {
   const img = new Image();
   img.onload = async () => {
     URL.revokeObjectURL(url);
-    sourceImage.value = img;
-    currentMode.value = 'upload';
-    // 刚上传时保留原图展示，引导用户点击【第一步：一键提取人物】
-    const origBg = PRESET_BG_COLORS.find(b => b.id === 'bg_original') || PRESET_BG_COLORS[PRESET_BG_COLORS.length - 1];
-    selectedBg.value = origBg;
-    resetTransform();
-    await nextTick();
-    redrawEditor();
+    const maxWorkDim = 1600;
+    const w = img.naturalWidth;
+    const h = img.naturalHeight;
+
+    if (Math.max(w, h) > maxWorkDim) {
+      const scale = maxWorkDim / Math.max(w, h);
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(w * scale);
+      canvas.height = Math.round(h * scale);
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const resizedBlob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob(resolve, 'image/jpeg', 0.95)
+        );
+        if (resizedBlob) {
+          const resizedUrl = URL.createObjectURL(resizedBlob);
+          const resizedImg = new Image();
+          resizedImg.onload = () => {
+            URL.revokeObjectURL(resizedUrl);
+            finishLoad(resizedImg, resizedBlob);
+          };
+          resizedImg.onerror = () => {
+            URL.revokeObjectURL(resizedUrl);
+            finishLoad(img, file);
+          };
+          resizedImg.src = resizedUrl;
+          return;
+        }
+      }
+    }
+
+    finishLoad(img, file);
   };
   img.onerror = () => {
     URL.revokeObjectURL(url);

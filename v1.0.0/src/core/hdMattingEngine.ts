@@ -31,7 +31,6 @@ export class HdMattingEngine {
     const isIsolated = typeof window !== 'undefined' && (window as any).crossOriginIsolated;
     ort.env.wasm.numThreads = isIsolated ? Math.min(navigator.hardwareConcurrency || 4, 4) : 1;
     ort.env.wasm.simd = true;
-    ort.env.wasm.proxy = true;
   }
 
   /**
@@ -61,7 +60,7 @@ export class HdMattingEngine {
       
       this.session = await ort.InferenceSession.create(new Uint8Array(this.modelBufferCache), {
         executionProviders: ['wasm'],
-        graphOptimizationLevel: 'all'
+        graphOptimizationLevel: 'basic'
       });
 
       // 会话创建完成后立即释放原始权重字节缓存，避免移动端持续占用 ~26MB 内存
@@ -111,8 +110,29 @@ export class HdMattingEngine {
   ): Promise<Blob> {
     onProgress?.('准备图像数据...', 10);
 
-    const width = sourceImage.width;
-    const height = sourceImage.height;
+    const rawW = sourceImage.width;
+    const rawH = sourceImage.height;
+    const maxWorkDim = 1600;
+    let workingSource: HTMLCanvasElement | HTMLImageElement | ImageBitmap = sourceImage;
+    let width = rawW;
+    let height = rawH;
+
+    // 限幅工作图长边至 1600px 以内，大幅缩短复合与 PNG 编码耗时（仍远超 300 DPI 证件照分辨率）
+    if (Math.max(rawW, rawH) > maxWorkDim) {
+      const scale = maxWorkDim / Math.max(rawW, rawH);
+      width = Math.round(rawW * scale);
+      height = Math.round(rawH * scale);
+      const workCanvas = document.createElement('canvas');
+      workCanvas.width = width;
+      workCanvas.height = height;
+      const wCtx = workCanvas.getContext('2d');
+      if (wCtx) {
+        wCtx.imageSmoothingEnabled = true;
+        wCtx.imageSmoothingQuality = 'high';
+        wCtx.drawImage(sourceImage, 0, 0, width, height);
+        workingSource = workCanvas;
+      }
+    }
 
     // 确定基准推理分辨率：
     // 'fast': 384px（计算量仅为原版的 50%，手机端秒出，且完整保留根根分明的发丝细节，零漏抠）
@@ -135,10 +155,10 @@ export class HdMattingEngine {
 
     if (this.session) {
       onProgress?.(refSize === 384 ? '⚡ 极速神经网络推演中 (发丝精修)...' : '🔬 深度发丝级神经网络高精推演中...', 45);
-      const alphaMaskCanvas = await this.runOnnxMatting(sourceImage, onProgress, refSize);
+      const alphaMaskCanvas = await this.runOnnxMatting(workingSource, onProgress, refSize);
       
       onProgress?.('精修发丝与边缘羽化...', 80);
-      const cutoutCanvas = this.compositeCutout(sourceImage, alphaMaskCanvas, width, height);
+      const cutoutCanvas = this.compositeCutout(workingSource, alphaMaskCanvas, width, height);
 
       onProgress?.('生成纯透明人像图层...', 95);
       return await this.canvasToBlob(cutoutCanvas);
@@ -159,17 +179,17 @@ export class HdMattingEngine {
       if (sCtx) {
         sCtx.imageSmoothingEnabled = true;
         sCtx.imageSmoothingQuality = 'high';
-        sCtx.drawImage(sourceImage, 0, 0, segCanvas.width, segCanvas.height);
+        sCtx.drawImage(workingSource, 0, 0, segCanvas.width, segCanvas.height);
       }
     } else {
-      if (sourceImage instanceof HTMLCanvasElement) {
-        segCanvas = sourceImage;
+      if (workingSource instanceof HTMLCanvasElement) {
+        segCanvas = workingSource;
       } else {
         segCanvas = document.createElement('canvas');
         segCanvas.width = width;
         segCanvas.height = height;
         const sCtx = segCanvas.getContext('2d');
-        if (sCtx) sCtx.drawImage(sourceImage, 0, 0);
+        if (sCtx) sCtx.drawImage(workingSource, 0, 0);
       }
     }
 
@@ -192,7 +212,7 @@ export class HdMattingEngine {
         }
 
         onProgress?.('精确提取人像轮廓与边缘羽化', 80);
-        const cutoutCanvas = this.applySegmentationMask(sourceImage, results.segmentationMask, width, height);
+        const cutoutCanvas = this.applySegmentationMask(workingSource, results.segmentationMask, width, height);
 
         onProgress?.('导出透明 PNG', 95);
         this.canvasToBlob(cutoutCanvas).then((b) => {
@@ -339,8 +359,8 @@ export class HdMattingEngine {
     const data = imgData.data;
 
     for (let y = 0; y < height; y++) {
-      const yStart = Math.max(0, y - 2);
-      const yEnd = Math.min(height - 1, y + 2);
+      const yStart = Math.max(0, y - 1);
+      const yEnd = Math.min(height - 1, y + 1);
       for (let x = 0; x < width; x++) {
         const idx = (y * width + x) * 4;
         const alpha = data[idx + 3];
@@ -351,8 +371,8 @@ export class HdMattingEngine {
         let sumB = 0;
         let count = 0;
 
-        const xStart = Math.max(0, x - 2);
-        const xEnd = Math.min(width - 1, x + 2);
+        const xStart = Math.max(0, x - 1);
+        const xEnd = Math.min(width - 1, x + 1);
         for (let ny = yStart; ny <= yEnd; ny++) {
           const rowOffset = ny * width;
           for (let nx = xStart; nx <= xEnd; nx++) {
