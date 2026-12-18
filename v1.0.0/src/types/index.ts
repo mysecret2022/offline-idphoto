@@ -71,6 +71,7 @@ export interface PrintPackingOptions {
   gapMm: number;
   showCutLines: boolean;
   showFootnote: boolean;
+  allowRotate?: boolean;
   cutLineOffsetPx: number;
   cutLineLengthPx: number;
 }

@@ -93,6 +93,16 @@
           />
           <span>姓名/规格微型脚标</span>
         </label>
+
+        <label class="flex items-center space-x-1.5 cursor-pointer">
+          <input
+            type="checkbox"
+            v-model="options.allowRotate"
+            @change="repack"
+            class="rounded bg-slate-800 border-slate-700 text-blue-600 focus:ring-0"
+          />
+          <span>自动 90° 旋转混排</span>
+        </label>
       </div>
 
       <!-- 操作按钮群 -->
@@ -141,6 +151,7 @@ const options = reactive<PrintPackingOptions>({
   gapMm: 3,
   showCutLines: true,
   showFootnote: true,
+  allowRotate: true,
   cutLineOffsetPx: 4,
   cutLineLengthPx: 14
 });
