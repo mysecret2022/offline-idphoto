@@ -135,6 +135,7 @@ import { X, Download } from 'lucide-vue-next';
 import { TrayItem } from '../types';
 import { PrintPackingEngine } from '../core/packingAlgorithm';
 import { compressCanvasToTargetKb, CompressResult } from '../core/compressor';
+import { saveImageBlob } from '../core/fileSaver';
 
 const props = defineProps<{
   item: TrayItem;
@@ -142,6 +143,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'close'): void;
+  (e: 'show-toast', msg: string): void;
 }>();
 
 const isTransparent = computed(() => props.item.selectedBg.value === 'transparent');
@@ -255,18 +257,13 @@ async function recompress() {
   }
 }
 
-function downloadFinalImage() {
+async function downloadFinalImage() {
   if (!finalBlob) return;
-  const url = URL.createObjectURL(finalBlob);
-  const a = document.createElement('a');
-  a.href = url;
   const baseName = `${props.item.memberName || '证件照'}_${props.item.spec.name}`;
-  a.download = isTransparent.value
+  const fileName = isTransparent.value
     ? `${baseName}_透明底_${compressedSizeKb.value}KB.png`
     : `${baseName}_300DPI_${compressedSizeKb.value}KB.jpg`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  const res = await saveImageBlob(finalBlob, fileName);
+  emit('show-toast', res.message);
 }
 </script>

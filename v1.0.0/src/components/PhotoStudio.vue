@@ -1023,7 +1023,7 @@ async function triggerAutoAlignment() {
     transform.scale = result.scale;
     transform.x = result.x;
     transform.y = result.y;
-    transform.rotation = 0;
+    transform.rotation = result.rotation || 0;
     if (baseFitScale.value > 0) {
       zoomPercent.value = Math.round((result.scale / baseFitScale.value) * 100);
     }
@@ -1031,9 +1031,13 @@ async function triggerAutoAlignment() {
     redrawEditor();
     if (result.success) {
       const isIdCard = currentSpec.value.id === 'spec_id_card' || currentSpec.value.name.includes('身份证');
+      const tiltHint =
+        Math.abs(transform.rotation) >= 0.8
+          ? `，并已自动扶正 ${Math.abs(transform.rotation).toFixed(1)}°`
+          : '';
       const toastText = isIdCard
-        ? `已按二代居民身份证(GA461-2004)标准自动对齐（头部占2/3、脸宽15±1mm、白底无边框）`
-        : `已按国家证件照标准自动对齐（头顶留白约8.5%，人脸垂直居中）`;
+        ? `已按二代居民身份证(GA461-2004)标准自动对齐${tiltHint}`
+        : `已按国家证件照标准自动对齐${tiltHint}`;
       emit('show-toast', toastText);
     }
   } catch (err) {

@@ -19,10 +19,24 @@ jobs:
       - name: 检出仓库代码 (Checkout Repository)
         uses: actions/checkout@v4
 
+      - name: 解析构建版本号与发布类型
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME}"
+            IS_TAG="true"
+          else
+            PKG_VER=$(node -p "require('./v1.0.0/package.json').version")
+            VERSION="v${PKG_VER}-${GITHUB_SHA::7}"
+            IS_TAG="false"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "is_tag=${IS_TAG}" >> "$GITHUB_OUTPUT"
+
       - name: 设置 Node.js 运行时环境
         uses: actions/setup-node@v4
         with:
-          node-version: 18
+          node-version: 20
 
       - name: 设置 pnpm 包管理器
         uses: pnpm/action-setup@v3
@@ -50,36 +64,68 @@ jobs:
         run: |
           chmod +x v1.0.0/android/gradlew
 
-      - name: 执行 Gradle 编译构建 Android Debug APK
-        run: |
-          cd v1.0.0/android
-          ./gradlew assembleDebug --stacktrace
-
-      - name: 重命名 APK 文件为友好格式
+      - name: 编译 Android APK（优先签名 Release，未配置密钥时回退 Debug）
+        id: apk
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           mkdir -p build-output
-          cp v1.0.0/android/app/build/outputs/apk/debug/app-debug.apk build-output/offline-idphoto-v1.0.0.apk
+          VERSION="${{ steps.meta.outputs.version }}"
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ]; then
+            echo "检测到 Android 签名密钥，开始构建正式签名 Release APK..."
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/release.keystore
+            cd v1.0.0/android
+            ./gradlew assembleRelease --stacktrace
+            UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+            SIGNED_APK="../../build-output/offline-idphoto-${VERSION}-release.apk"
+
+            BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME}/build-tools/"* | sort -V | tail -n 1)
+            "${BUILD_TOOLS_DIR}/zipalign" -v -p 4 "${UNSIGNED_APK}" /tmp/app-aligned.apk
+            "${BUILD_TOOLS_DIR}/apksigner" sign \
+              --ks /tmp/release.keystore \
+              --ks-pass "pass:${ANDROID_KEYSTORE_PASSWORD}" \
+              --ks-key-alias "${ANDROID_KEY_ALIAS}" \
+              --key-pass "pass:${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}" \
+              --out "${SIGNED_APK}" \
+              /tmp/app-aligned.apk
+            rm -f /tmp/release.keystore /tmp/app-aligned.apk
+
+            echo "apk_path=build-output/offline-idphoto-${VERSION}-release.apk" >> "$GITHUB_OUTPUT"
+            echo "build_type=Release (已签名)" >> "$GITHUB_OUTPUT"
+          else
+            echo "未配置 ANDROID_KEYSTORE_BASE64 签名密钥，构建 Debug APK..."
+            cd v1.0.0/android
+            ./gradlew assembleDebug --stacktrace
+            cp app/build/outputs/apk/debug/app-debug.apk "../../build-output/offline-idphoto-${VERSION}-debug.apk"
+            echo "apk_path=build-output/offline-idphoto-${VERSION}-debug.apk" >> "$GITHUB_OUTPUT"
+            echo "build_type=Debug (未配置 Release 签名密钥)" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: 上传构建产物 (Upload APK Artifact)
         uses: actions/upload-artifact@v4
         with:
-          name: offline-idphoto-v1.0.0-apk
-          path: build-output/offline-idphoto-v1.0.0.apk
+          name: offline-idphoto-${{ steps.meta.outputs.version }}-apk
+          path: ${{ steps.apk.outputs.apk_path }}
           retention-days: 30
 
-      - name: 自动创建或更新 GitHub Release 发布
+      - name: 仅在 v* Tag 时创建或更新 GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.0
-          name: 离线证件照系统 Android APK 安装包 (v1.0.0)
+          tag_name: ${{ github.ref_name }}
+          name: 离线证件照系统 Android APK (${{ github.ref_name }})
           body: |
-            ### 📱 离线证件照制作与多人混排系统 - 安卓单机版 APK (v1.0.0)
+            ### 📱 离线证件照制作与多人混排系统 - 安卓单机版 APK (${{ github.ref_name }})
 
-            - **100% 离线端侧推理**：内置极速轻量人像引擎与 MODNet 发丝级 AI 神经网络模型；
+            - **构建类型**：`${{ steps.apk.outputs.build_type }}`
+            - **100% 离线端侧推理**：内置极速轻量人像引擎、MediaPipe 人脸检测自动扶正与 MODNet 发丝级 AI 神经网络模型；
             - **零网络零流量**：无后端计算，支持断网/飞行模式下秒级抠图换底；
-            - **移动端与 iPhone 深度优化**：支持极速秒抠与高清精细双引擎自由切换；
-            - **多人多规格混排打印**：支持 1寸、2寸、国考、教资标准尺寸及 6寸/A4 打印拼版；
-            - **原生相机与相册**：免配置 SSL 证书，安装即用。
-          files: build-output/offline-idphoto-v1.0.0.apk
+            - **多人多规格混排打印**：支持 1寸、2寸、二代身份证、国考、教资标准尺寸及 6寸/A4 整版居中与 90° 自动旋转混排；
+            - **原生相册保存与本地托盘持久化**：支持直接写入手机相册/文档目录，托盘照片 IndexedDB 持久化防丢失。
+          files: ${{ steps.apk.outputs.apk_path }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -3,12 +3,30 @@ import vue from '@vitejs/plugin-vue'
 import fs from 'fs'
 import path from 'path'
 
-function ortWasmPlugin(): Plugin {
+function runtimeAssetsPlugin(): Plugin {
   const ortDistDir = path.resolve(__dirname, 'node_modules/onnxruntime-web/dist')
   const ortFiles = ['ort-wasm-simd-threaded.wasm', 'ort-wasm-simd-threaded.mjs']
 
+  const mpFaceDir = path.resolve(__dirname, 'node_modules/@mediapipe/face_detection')
+  const mpFaceFiles = [
+    'face_detection.js',
+    'face_detection_short.binarypb',
+    'face_detection_short_range.tflite',
+    'face_detection_solution_simd_wasm_bin.data',
+    'face_detection_solution_simd_wasm_bin.js',
+    'face_detection_solution_simd_wasm_bin.wasm',
+    'face_detection_solution_wasm_bin.js',
+    'face_detection_solution_wasm_bin.wasm'
+  ]
+
+  const getContentType = (fileName: string) => {
+    if (fileName.endsWith('.wasm')) return 'application/wasm'
+    if (fileName.endsWith('.js') || fileName.endsWith('.mjs')) return 'application/javascript'
+    return 'application/octet-stream'
+  }
+
   return {
-    name: 'ort-wasm-copy',
+    name: 'runtime-assets-copy',
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const reqPath = (req.url || '').split('?')[0]
@@ -16,12 +34,20 @@ function ortWasmPlugin(): Plugin {
         if (ortFiles.includes(fileName)) {
           const filePath = path.join(ortDistDir, fileName)
           if (fs.existsSync(filePath)) {
-            res.setHeader(
-              'Content-Type',
-              fileName.endsWith('.wasm') ? 'application/wasm' : 'application/javascript'
-            )
+            res.setHeader('Content-Type', getContentType(fileName))
             fs.createReadStream(filePath).pipe(res)
             return
+          }
+        }
+        if (reqPath.startsWith('/mediapipe-face/')) {
+          const mpFile = reqPath.slice('/mediapipe-face/'.length)
+          if (mpFaceFiles.includes(mpFile)) {
+            const filePath = path.join(mpFaceDir, mpFile)
+            if (fs.existsSync(filePath)) {
+              res.setHeader('Content-Type', getContentType(mpFile))
+              fs.createReadStream(filePath).pipe(res)
+              return
+            }
           }
         }
         next()
@@ -44,13 +70,23 @@ function ortWasmPlugin(): Plugin {
           fs.copyFileSync(src, dest)
         }
       }
+
+      const distFaceDir = path.join(distDir, 'mediapipe-face')
+      fs.mkdirSync(distFaceDir, { recursive: true })
+      for (const fileName of mpFaceFiles) {
+        const src = path.join(mpFaceDir, fileName)
+        const dest = path.join(distFaceDir, fileName)
+        if (fs.existsSync(src)) {
+          fs.copyFileSync(src, dest)
+        }
+      }
     }
   }
 }
 
 // https://vitejs.dev/config/
 export default defineConfig({
-  plugins: [vue(), ortWasmPlugin()],
+  plugins: [vue(), runtimeAssetsPlugin()],
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src')

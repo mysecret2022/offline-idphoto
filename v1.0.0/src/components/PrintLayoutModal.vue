@@ -133,6 +133,7 @@ import { Printer, X, Download, Loader2 } from 'lucide-vue-next';
 import { TrayItem, PaperSpec, PrintPackingOptions } from '../types';
 import { PRESET_PAPERS } from '../core/specs';
 import { PrintPackingEngine, PackedPage } from '../core/packingAlgorithm';
+import { saveImageBlob } from '../core/fileSaver';
 
 const props = defineProps<{
   items: TrayItem[];
@@ -140,6 +141,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'close'): void;
+  (e: 'show-toast', msg: string): void;
 }>();
 
 const papers = ref<PaperSpec[]>(PRESET_PAPERS);
@@ -212,15 +214,9 @@ async function downloadCurrentPage() {
   if (pages.value.length === 0) return;
   const page = pages.value[currentPageIdx.value];
   const blob = await PrintPackingEngine.exportPageAs300DpiBlob(page.canvas);
-
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `证件照混排打印_${options.paper.name}_第${currentPageIdx.value + 1}页_300DPI.jpg`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  const fileName = `证件照混排打印_${options.paper.name}_第${currentPageIdx.value + 1}页_300DPI.jpg`;
+  const res = await saveImageBlob(blob, fileName);
+  emit('show-toast', res.message);
 }
 
 function printDirectly() {
